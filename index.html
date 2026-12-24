@@ -93,6 +93,33 @@
     color: #8aa4b8;
     margin-top: 2px;
   }
+  .amount .deficit {
+    font-size: clamp(13px, 3.4vw, 16px);
+    font-weight: 700;
+    color: #e07b00;
+    margin-top: 4px;
+    min-height: 1.2em;
+  }
+
+  /* ---------- Erinnerungsbanner (orange) ---------- */
+  #remindBanner {
+    position: fixed;
+    top: calc(12px + env(safe-area-inset-top));
+    left: 50%;
+    transform: translateX(-50%) translateY(-200%);
+    background: linear-gradient(180deg, #ff9d2e, #f07f00);
+    color: #fff;
+    padding: 12px 22px;
+    border-radius: 14px;
+    font-size: 15px;
+    font-weight: 600;
+    box-shadow: 0 6px 16px rgba(240, 127, 0, 0.4);
+    transition: transform 0.35s ease;
+    z-index: 20;
+    max-width: 92vw;
+    text-align: center;
+  }
+  #remindBanner.show { transform: translateX(-50%) translateY(0); }
 
   /* ---------- Buttons ---------- */
   .buttons {
@@ -213,11 +240,21 @@
           <rect id="water" x="40" y="280" width="140" height="0" fill="url(#waterGrad)"/>
           <!-- Wasseroberfläche: leichte Welle -->
           <path id="wave" d="" fill="rgba(255,255,255,0.35)"/>
+          <!-- Differenz Soll–Ist in Orange -->
+          <rect id="deficitRect" x="40" y="280" width="140" height="0" fill="#ff9d2e" opacity="0"/>
         </g>
 
         <!-- Glas-Umriss -->
         <path class="glass-outline"
               d="M 46 34 L 63 274 Q 64 288 78 288 L 142 288 Q 156 288 157 274 L 174 34 Z"/>
+
+        <!-- Soll-Linie (orange, gestrichelt) -->
+        <g id="targetGroup" style="display:none">
+          <line id="targetLine" x1="44" y1="100" x2="176" y2="100"
+                stroke="#e07b00" stroke-width="3" stroke-dasharray="9 6"/>
+          <text id="targetLabel" x="110" y="92" text-anchor="middle"
+                font-size="13" font-weight="700" fill="#e07b00">Soll</text>
+        </g>
 
         <!-- Glas-Glanz -->
         <path d="M 66 60 L 74 250" stroke="rgba(255,255,255,0.55)" stroke-width="7" stroke-linecap="round" fill="none"/>
@@ -236,6 +273,7 @@
         <div class="ml"><span id="mlText">0</span> ml</div>
         <div class="pct"><span id="pctText">0</span> %</div>
         <div class="goal">Ziel: 2100 ml / Tag</div>
+        <div class="deficit" id="deficitText"></div>
       </div>
     </div>
 
@@ -253,6 +291,7 @@
   </div>
 
   <div class="toast" id="toast"></div>
+  <div id="remindBanner"></div>
 
 <script>
 (function () {
@@ -287,21 +326,25 @@
       if (raw) {
         const data = JSON.parse(raw);
         if (data.date === todayKey()) {
-          return { date: data.date, ml: Math.max(0, Number(data.ml) || 0) };
+          return {
+            date: data.date,
+            ml: Math.max(0, Number(data.ml) || 0),
+            alerted: Array.isArray(data.alerted) ? data.alerted : []
+          };
         }
       }
     } catch (e) { /* ignorieren */ }
-    return { date: todayKey(), ml: 0 }; // neuer Tag → Glas leer
+    return { date: todayKey(), ml: 0, alerted: [] }; // neuer Tag → Glas leer
   }
 
   function save() {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
   }
 
-  // Reset, wenn Mitternachtpassed (Tab bleibt offen)
+  // Reset, wenn Mitternacht passed (Tab bleibt offen)
   setInterval(function () {
     if (state.date !== todayKey()) {
-      state = { date: todayKey(), ml: 0 };
+      state = { date: todayKey(), ml: 0, alerted: [] };
       save();
       render(state.ml, false);
     }
@@ -309,7 +352,7 @@
 
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden && state.date !== todayKey()) {
-      state = { date: todayKey(), ml: 0 };
+      state = { date: todayKey(), ml: 0, alerted: [] };
       save();
       render(state.ml, false);
     }
@@ -343,6 +386,7 @@
     mlText.textContent = ml;
     pctText.textContent = Math.round((ml / MAX_ML) * 100);
     glassWrap.classList.toggle("overflowing", ml > MAX_ML);
+    updateTargetUI();
   }
 
   // Sanftes Nachfließen-Animation der Füllstand-Änderung
@@ -356,6 +400,7 @@
       const eased = 1 - Math.pow(1 - p, 3); // easeOutCubic
       displayMl = startMl + (endMl - startMl) * eased;
       setWater(displayMl);
+      updateTargetUI();
       if (p < 1) {
         requestAnimationFrame(step);
       } else {
@@ -384,11 +429,17 @@
     if (before <= MAX_ML && state.ml > MAX_ML) {
       showToast("Wow – mehr als 2100 ml getrunken! 🎉");
     }
+
+    // Einmalig: Berechtigung für Benachrichtigungen anfragen
+    if (!notifAsked && "Notification" in window && Notification.permission === "default") {
+      notifAsked = true;
+      Notification.requestPermission();
+    }
   });
 
   document.getElementById("resetBtn").addEventListener("click", function () {
     if (confirm("Wirklich auf 0 ml zurücksetzen?")) {
-      state = { date: todayKey(), ml: 0 };
+      state = { date: todayKey(), ml: 0, alerted: [] };
       save();
       displayMl = 0;
       render(0, false);
@@ -414,9 +465,142 @@
     toastTimer = setTimeout(function () { toast.classList.remove("show"); }, 3000);
   }
 
+  // ---------- Erinnerungen: Soll-Ist-Vergleich ----------
+  // Soll-Werte zu den Zeiten 10, 12, 14, 16, 18 und 20 Uhr
+  const CHECKPOINTS = [
+    { hour: 10, ml: 1000 },
+    { hour: 12, ml: 1200 },
+    { hour: 14, ml: 1400 },
+    { hour: 16, ml: 1600 },
+    { hour: 18, ml: 1800 },
+    { hour: 20, ml: 2000 }
+  ];
+  const banner = document.getElementById("remindBanner");
+  const targetGroup   = document.getElementById("targetGroup");
+  const targetLine    = document.getElementById("targetLine");
+  const targetLabel   = document.getElementById("targetLabel");
+  const deficitRect   = document.getElementById("deficitRect");
+  const deficitText   = document.getElementById("deficitText");
+  let bannerTimer;
+  let notifAsked = false;
+
+  // Index des aktuell gültigen Soll-Punkts (-1 vor 10 Uhr)
+  function activeCheckpointIndex() {
+    const h = new Date().getHours();
+    let idx = -1;
+    for (let i = 0; i < CHECKPOINTS.length; i++) {
+      if (h >= CHECKPOINTS[i].hour) idx = i;
+    }
+    return idx;
+  }
+
+  // y-Koordinate im SVG für einen ml-Wert
+  function levelForMl(ml) {
+    return GLASS_BOTTOM - Math.min(ml / MAX_ML, 1) * GLASS_HEIGHT;
+  }
+
+  // Soll-Linie + orangene Differenz im Glas anzeigen
+  function updateTargetUI() {
+    const idx = activeCheckpointIndex();
+    if (idx < 0) {
+      targetGroup.style.display = "none";
+      deficitRect.setAttribute("opacity", 0);
+      deficitText.textContent = "";
+      return;
+    }
+    const target = CHECKPOINTS[idx].ml;
+    const yTarget = levelForMl(target);
+    targetLine.setAttribute("y1", yTarget);
+    targetLine.setAttribute("y2", yTarget);
+    targetLabel.setAttribute("y", yTarget - 6);
+    targetLabel.textContent = "Soll " + target + " ml";
+    targetGroup.style.display = "";
+
+    const current = Math.min(displayMl, MAX_ML);
+    if (current < target) {
+      // Orangener Balken zwischen Ist- und Soll-Stand
+      deficitRect.setAttribute("y", yTarget);
+      deficitRect.setAttribute("height", Math.max(0, levelForMl(current) - yTarget));
+      deficitRect.setAttribute("opacity", 0.55);
+      deficitText.textContent = "Fehlen noch " + Math.round(target - current) + " ml";
+    } else {
+      deficitRect.setAttribute("opacity", 0);
+      deficitText.textContent = "Soll erfüllt ✓";
+    }
+  }
+
+  // Prüfen, ob ein Soll-Zeitpunkt erreicht und verpasst wurde
+  function checkReminders() {
+    const idx = activeCheckpointIndex();
+    if (idx < 0) return;
+    if (state.alerted.indexOf(idx) !== -1) return;
+
+    // Alle bis hierher fälligen Punkte als geprüft markieren,
+    // damit beim Öffnen der App nicht mehrere Warnungen knallen
+    for (let i = 0; i <= idx; i++) {
+      if (state.alerted.indexOf(i) === -1) state.alerted.push(i);
+    }
+    save();
+
+    const cp = CHECKPOINTS[idx];
+    if (state.ml < cp.ml) {
+      triggerReminder(cp);
+    }
+  }
+
+  function triggerReminder(cp) {
+    const fehlen = cp.ml - state.ml;
+    playWarningTone();
+    showBanner("Erinnerung " + cp.hour + ":00 Uhr: " + cp.ml + " ml Soll – es fehlen " + fehlen + " ml. Trink was! 💧");
+    if ("Notification" in window && Notification.permission === "granted") {
+      try {
+        new Notification("trinke genug 💧", {
+          body: cp.ml + " ml sollten bis " + cp.hour + ":00 Uhr getrunken sein – es fehlen " + fehlen + " ml.",
+          tag: "wasser-" + cp.hour
+        });
+      } catch (e) { /* ignorieren */ }
+    }
+  }
+
+  // Warnton: drei ascendierende Pieptöne (Web Audio, keine Datei nötig)
+  function playWarningTone() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      [0, 0.28, 0.56].forEach(function (t, i) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = i === 2 ? 988 : 660;
+        const start = ctx.currentTime + t;
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.exponentialRampToValueAtTime(0.35, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.22);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.25);
+      });
+    } catch (e) { /* ignorieren */ }
+  }
+
+  function showBanner(msg) {
+    banner.textContent = msg;
+    banner.classList.add("show");
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(function () { banner.classList.remove("show"); }, 8000);
+  }
+
   // Init
   displayMl = state.ml;
   render(state.ml, false);
+  checkReminders();
+  // Erinnerung alle 20 Sekunden prüfen (greift auch bei offenem Tab)
+  setInterval(function () {
+    checkReminders();
+    updateTargetUI();
+  }, 20000);
 
   // ---------- Service Worker registrieren ----------
   if ("serviceWorker" in navigator) {

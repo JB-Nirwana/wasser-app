@@ -1,5 +1,5 @@
 // Service Worker: App-Shell offline-fähig machen (Cache First für Statik)
-const CACHE_NAME = "wasser-app-v1";
+const CACHE_NAME = "wasser-app-v2";
 const ASSETS = [
   "./",
   "./index.html",
@@ -33,6 +33,25 @@ self.addEventListener("activate", function (event) {
 
 self.addEventListener("fetch", function (event) {
   if (event.request.method !== "GET") return;
+
+  // Seiten-Navigationen: zuerst im Netz laden (holt Updates),
+  // nur bei fehlender Verbindung aus dem Cache
+  if (event.request.mode === "navigate") {
+    event.respondWith(
+      fetch(event.request).then(function (response) {
+        const clone = response.clone();
+        caches.open(CACHE_NAME).then(function (cache) {
+          cache.put(event.request, clone);
+        });
+        return response;
+      }).catch(function () {
+        return caches.match("./index.html");
+      })
+    );
+    return;
+  }
+
+  // Alles andere: Cache First
   event.respondWith(
     caches.match(event.request).then(function (cached) {
       if (cached) return cached;
