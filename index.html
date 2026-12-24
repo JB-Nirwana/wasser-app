@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>trinke genug</title>
+<meta name="description" content="PWA zum Protokollieren deiner täglichen Wasseraufnahme">
+<meta name="theme-color" content="#eaf6ff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="trinke genug">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  :root {
+    --blue: #2f9de0;
+    --blue-dark: #1d7fc0;
+    --bg: #eaf6ff;
+    --text: #274156;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    overflow: hidden;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  h1 {
+    text-align: center;
+    font-weight: 300;
+    font-size: clamp(28px, 8vw, 44px);
+    letter-spacing: 0.08em;
+    margin-top: 6vh;
+    color: var(--blue-dark);
+  }
+
+  main {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: clamp(20px, 6vw, 60px);
+    padding: 20px;
+  }
+
+  /* ---------- Glas ---------- */
+  .glass-wrap {
+    position: relative;
+    width: min(46vw, 260px);
+  }
+  svg.glass { width: 100%; height: auto; display: block; overflow: visible; }
+
+  .glass-outline {
+    fill: rgba(255,255,255,0.35);
+    stroke: var(--blue-dark);
+    stroke-width: 6;
+    stroke-linejoin: round;
+  }
+
+  #water {
+    transition: none;
+  }
+
+  .amount {
+    position: absolute;
+    left: 50%;
+    bottom: -8%;
+    transform: translateX(-50%);
+    text-align: center;
+    white-space: nowrap;
+  }
+  .amount .ml {
+    font-size: clamp(22px, 6vw, 34px);
+    font-weight: 600;
+    color: var(--blue-dark);
+  }
+  .amount .pct {
+    font-size: clamp(13px, 3.4vw, 17px);
+    color: #5b7c93;
+  }
+  .amount .goal {
+    font-size: clamp(11px, 3vw, 14px);
+    color: #8aa4b8;
+    margin-top: 2px;
+  }
+
+  /* ---------- Buttons ---------- */
+  .buttons {
+    display: flex;
+    flex-direction: column;
+    gap: clamp(10px, 2.4vh, 18px);
+  }
+  .buttons button {
+    width: clamp(96px, 28vw, 150px);
+    padding: clamp(12px, 2.2vh, 18px) 0;
+    font-size: clamp(16px, 4.5vw, 21px);
+    font-weight: 600;
+    color: #fff;
+    background: linear-gradient(180deg, #4fb2ee, #2f9de0);
+    border: none;
+    border-radius: 16px;
+    box-shadow: 0 4px 10px rgba(31, 111, 165, 0.25);
+    cursor: pointer;
+    transition: transform 0.08s ease, box-shadow 0.08s ease;
+    touch-action: manipulation;
+  }
+  .buttons button:active {
+    transform: scale(0.94);
+    box-shadow: 0 2px 5px rgba(31, 111, 165, 0.25);
+  }
+
+  .footer {
+    text-align: center;
+    padding-bottom: calc(2vh + env(safe-area-inset-bottom));
+  }
+  .footer button {
+    background: none;
+    border: none;
+    color: #8aa4b8;
+    font-size: 14px;
+    text-decoration: underline;
+    cursor: pointer;
+    padding: 10px 16px;
+  }
+
+  /* ---------- Überlauf-Animation ---------- */
+  .spill { opacity: 0; }
+  .overflowing .spill { opacity: 1; }
+  .overflowing svg.glass { animation: wobble 0.9s ease-in-out infinite; }
+  @keyframes wobble {
+    0%, 100% { transform: rotate(0deg); }
+    25% { transform: rotate(-1.5deg); }
+    75% { transform: rotate(1.5deg); }
+  }
+  .spill-drop {
+    animation: drop 1.2s ease-in infinite;
+    transform-origin: center;
+  }
+  .spill-drop.d2 { animation-delay: 0.35s; }
+  .spill-drop.d3 { animation-delay: 0.7s; }
+  @keyframes drop {
+    0%   { opacity: 0; transform: translateY(0) scale(0.6); }
+    25%  { opacity: 1; }
+    100% { opacity: 0; transform: translateY(60px) scale(1); }
+  }
+
+  /* ---------- Toast ---------- */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 12vh;
+    transform: translateX(-50%) translateY(20px);
+    background: rgba(39, 65, 86, 0.92);
+    color: #fff;
+    padding: 10px 22px;
+    border-radius: 999px;
+    font-size: 15px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease, transform 0.25s ease;
+    white-space: nowrap;
+  }
+  .toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  /* "+ml" Aufweich-Animation beim Button-Druck */
+  .float-plus {
+    position: fixed;
+    font-weight: 700;
+    color: var(--blue);
+    pointer-events: none;
+    animation: floatUp 0.9s ease-out forwards;
+    z-index: 10;
+  }
+  @keyframes floatUp {
+    0%   { opacity: 1; transform: translateY(0); }
+    100% { opacity: 0; transform: translateY(-70px); }
+  }
+</style>
+</head>
+<body>
+
+  <h1>trinke genug</h1>
+
+  <main>
+    <div class="glass-wrap" id="glassWrap">
+      <svg class="glass" viewBox="0 0 220 300" aria-label="Wasserglas">
+        <defs>
+          <!-- Clip-Form: Glasinneres (leicht konisches Tumbler-Form) -->
+          <clipPath id="glassClip">
+            <path d="M 52 40 L 68 272 Q 69 280 78 280 L 142 280 Q 151 280 152 272 L 168 40 Z"/>
+          </clipPath>
+          <linearGradient id="waterGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#5fc0f5"/>
+            <stop offset="100%" stop-color="#2f9de0"/>
+          </linearGradient>
+        </defs>
+
+        <!-- Wasser (innerhalb Clip) -->
+        <g clip-path="url(#glassClip)">
+          <rect id="water" x="40" y="280" width="140" height="0" fill="url(#waterGrad)"/>
+          <!-- Wasseroberfläche: leichte Welle -->
+          <path id="wave" d="" fill="rgba(255,255,255,0.35)"/>
+        </g>
+
+        <!-- Glas-Umriss -->
+        <path class="glass-outline"
+              d="M 46 34 L 63 274 Q 64 288 78 288 L 142 288 Q 156 288 157 274 L 174 34 Z"/>
+
+        <!-- Glas-Glanz -->
+        <path d="M 66 60 L 74 250" stroke="rgba(255,255,255,0.55)" stroke-width="7" stroke-linecap="round" fill="none"/>
+
+        <!-- Überlauf: Wasserquillen über den Rand + Tropfen -->
+        <g class="spill">
+          <path d="M 44 36 Q 60 22 80 30 Q 110 18 140 30 Q 160 22 176 36 Q 182 28 176 20 Q 150 8 110 10 Q 70 8 44 20 Q 38 28 44 36 Z"
+                fill="url(#waterGrad)"/>
+          <path class="spill-drop d1" d="M 40 44 q 6 10 0 16 q -6 -6 0 -16" fill="#4fb2ee"/>
+          <path class="spill-drop d2" d="M 180 44 q 6 10 0 16 q -6 -6 0 -16" fill="#4fb2ee"/>
+          <path class="spill-drop d3" d="M 110 6 q 6 10 0 16 q -6 -6 0 -16" fill="#4fb2ee"/>
+        </g>
+      </svg>
+
+      <div class="amount">
+        <div class="ml"><span id="mlText">0</span> ml</div>
+        <div class="pct"><span id="pctText">0</span> %</div>
+        <div class="goal">Ziel: 2100 ml / Tag</div>
+      </div>
+    </div>
+
+    <div class="buttons" id="buttons">
+      <button data-ml="100">100 ml</button>
+      <button data-ml="200">200 ml</button>
+      <button data-ml="300">300 ml</button>
+      <button data-ml="400">400 ml</button>
+      <button data-ml="500">500 ml</button>
+    </div>
+  </main>
+
+  <div class="footer">
+    <button id="resetBtn">Tag zurücksetzen</button>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  const MAX_ML = 2100;          // 100 % Füllstand
+  const GLASS_TOP = 40;         // y-Koordinate des Glas-Rands (viewBox)
+  const GLASS_BOTTOM = 280;     // y-Koordinate des Glas-Bodens (viewBox)
+  const GLASS_HEIGHT = GLASS_BOTTOM - GLASS_TOP;
+
+  const STORAGE_KEY = "wasser-tracker-v1";
+
+  const waterRect = document.getElementById("water");
+  const wavePath  = document.getElementById("wave");
+  const mlText    = document.getElementById("mlText");
+  const pctText   = document.getElementById("pctText");
+  const glassWrap = document.getElementById("glassWrap");
+  const toast     = document.getElementById("toast");
+
+  let state = load();
+  let animating = false;
+
+  // ---------- Persistenz & Tages-Reset ----------
+  function todayKey() {
+    const d = new Date();
+    return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();
+  }
+
+  function load() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const data = JSON.parse(raw);
+        if (data.date === todayKey()) {
+          return { date: data.date, ml: Math.max(0, Number(data.ml) || 0) };
+        }
+      }
+    } catch (e) { /* ignorieren */ }
+    return { date: todayKey(), ml: 0 }; // neuer Tag → Glas leer
+  }
+
+  function save() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+  }
+
+  // Reset, wenn Mitternachtpassed (Tab bleibt offen)
+  setInterval(function () {
+    if (state.date !== todayKey()) {
+      state = { date: todayKey(), ml: 0 };
+      save();
+      render(state.ml, false);
+    }
+  }, 15000);
+
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && state.date !== todayKey()) {
+      state = { date: todayKey(), ml: 0 };
+      save();
+      render(state.ml, false);
+    }
+  });
+
+  // ---------- Rendering ----------
+  function setWater(ml) {
+    const pct = Math.min(ml / MAX_ML, 1);
+    const h = pct * GLASS_HEIGHT;
+    waterRect.setAttribute("y", GLASS_BOTTOM - h);
+    waterRect.setAttribute("height", h);
+    // Welle an der Oberfläche
+    if (h > 2) {
+      const y = GLASS_BOTTOM - h;
+      wavePath.setAttribute("d",
+        "M 40 " + y + " Q 75 " + (y - 5) + " 110 " + y + " T 180 " + y +
+        " L 180 " + (y + 6) + " L 40 " + (y + 6) + " Z");
+    } else {
+      wavePath.setAttribute("d", "");
+    }
+  }
+
+  function render(ml, animate) {
+    if (animate && !animating) {
+      animating = true;
+      animateWater(ml);
+    } else {
+      setWater(ml);
+      animating = false;
+    }
+    mlText.textContent = ml;
+    pctText.textContent = Math.round((ml / MAX_ML) * 100);
+    glassWrap.classList.toggle("overflowing", ml > MAX_ML);
+  }
+
+  // Sanftes Nachfließen-Animation der Füllstand-Änderung
+  function animateWater(targetMl) {
+    const startMl = Math.min(displayMl, MAX_ML);
+    const endMl = Math.min(targetMl, MAX_ML);
+    const dur = 500;
+    const t0 = performance.now();
+    function step(t) {
+      const p = Math.min((t - t0) / dur, 1);
+      const eased = 1 - Math.pow(1 - p, 3); // easeOutCubic
+      displayMl = startMl + (endMl - startMl) * eased;
+      setWater(displayMl);
+      if (p < 1) {
+        requestAnimationFrame(step);
+      } else {
+        displayMl = targetMl;
+        animating = false;
+      }
+    }
+    requestAnimationFrame(step);
+  }
+
+  let displayMl = state.ml;
+
+  // ---------- Interaktion ----------
+  document.getElementById("buttons").addEventListener("click", function (e) {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    const add = Number(btn.dataset.ml);
+    if (!add) return;
+
+    const before = state.ml;
+    state.ml += add;
+    save();
+    render(state.ml, true);
+    showFloatPlus(btn, add);
+
+    if (before <= MAX_ML && state.ml > MAX_ML) {
+      showToast("Wow – mehr als 2100 ml getrunken! 🎉");
+    }
+  });
+
+  document.getElementById("resetBtn").addEventListener("click", function () {
+    if (confirm("Wirklich auf 0 ml zurücksetzen?")) {
+      state = { date: todayKey(), ml: 0 };
+      save();
+      displayMl = 0;
+      render(0, false);
+    }
+  });
+
+  function showFloatPlus(btn, ml) {
+    const r = btn.getBoundingClientRect();
+    const el = document.createElement("div");
+    el.className = "float-plus";
+    el.textContent = "+" + ml + " ml";
+    el.style.left = (r.left + r.width / 2 - 30) + "px";
+    el.style.top = (r.top - 6) + "px";
+    document.body.appendChild(el);
+    setTimeout(function () { el.remove(); }, 950);
+  }
+
+  let toastTimer;
+  function showToast(msg) {
+    toast.textContent = msg;
+    toast.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toast.classList.remove("show"); }, 3000);
+  }
+
+  // Init
+  displayMl = state.ml;
+  render(state.ml, false);
+
+  // ---------- Service Worker registrieren ----------
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", function () {
+      navigator.serviceWorker.register("sw.js").catch(function () {});
+    });
+  }
+})();
+</script>
+</body>
+</html>
